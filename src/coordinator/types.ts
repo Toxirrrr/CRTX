@@ -13,12 +13,17 @@
 
 export type CoordTaskStatus =
   | 'TODO'
+  | 'READY'
   | 'CLAIMED'
   | 'AUDITING'
   | 'PLANNED'
+  | 'IN_PROGRESS'
   | 'IMPLEMENTING'
   | 'VALIDATING'
+  | 'VERIFYING'
   | 'BLOCKED'
+  | 'FAILED'
+  | 'DONE'
   | 'CLOSED';
 
 export type CoordChatState =
@@ -78,11 +83,11 @@ export interface CoordScope {
 }
 
 export interface CoordValidationEvidence {
-  lintPassed?: boolean;
-  typecheckPassed?: boolean;
-  buildPassed?: boolean;
-  unitTestsPassed?: boolean;
-  integrationTestsPassed?: boolean;
+  lintPassed?: boolean | null;
+  typecheckPassed?: boolean | null;
+  buildPassed?: boolean | null;
+  unitTestsPassed?: boolean | null;
+  integrationTestsPassed?: boolean | null;
   runtimeVerified?: boolean;
   scopeVerified?: boolean;
   architectureVerified?: boolean;
@@ -124,8 +129,88 @@ export interface CoordTask {
   evidence: CoordValidationEvidence | null;
   /** Pending handoff (if any) */
   pendingHandoff: CoordHandoff | null;
+  /** Autonomous execution RUN ID if active or completed */
+  runId?: string;
+  /** Number of bounded execution attempts (max 3) */
+  attempts?: number;
+  /** Persistent phase checkpoints */
+  checkpoints?: CoordTaskCheckpoint[];
+  /** Last recorded error details */
+  lastError?: {
+    type: string;
+    message: string;
+    timestamp: string;
+  };
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CoordTaskCheckpoint {
+  phase: CoordTaskStatus;
+  timestamp: string;
+  notes?: string;
+}
+
+export type FailureClassification =
+  | 'CODE_DEFECT'
+  | 'TEST_REGRESSION'
+  | 'ENVIRONMENT_FAILURE'
+  | 'INFRASTRUCTURE_FAILURE'
+  | 'MISSING_PERMISSIONS'
+  | 'ARCHITECTURE_BLOCKER'
+  | 'SECURITY_VIOLATION';
+
+export interface CoordVerificationResults {
+  verified: boolean;
+  verifiedByAutomatedChecks: boolean;
+  verifiedByIndependentReview: boolean;
+  reviewStatus: 'APPROVED' | 'REJECTED' | 'BLOCKED_REVIEW_REQUIRED' | 'PENDING';
+  reviewerChatId?: string | null;
+  scopeClean: boolean;
+  acceptanceCriteriaMet: boolean;
+  typecheckPassed: boolean | null;
+  lintPassed: boolean | null;
+  unitTestsPassed: boolean | null;
+  actualFilesChanged: string[];
+  filesCreated?: string[];
+  filesDeleted?: string[];
+  filesModified?: string[];
+  preExistingModifications?: string[];
+  scopeViolations: string[];
+  securityViolations: string[];
+  tenantIsolationViolations?: string[];
+  rbacViolations?: string[];
+  evidenceConsistent: boolean;
+  notes: string;
+}
+
+export interface CoordEvidenceBundle {
+  runId: string;
+  taskId: string;
+  status: CoordTaskStatus;
+  startedAt: string;
+  endedAt: string;
+  initialState: CoordTaskStatus;
+  finalState: CoordTaskStatus;
+  filesChanged: string[];
+  commandsExecuted: Array<{ command: string; exitCode: number; durationMs?: number }>;
+  agentExecution?: {
+    invoked: boolean;
+    adapterName: string;
+    exitCode: number;
+    durationMs: number;
+    outputSummary: string;
+  };
+  testResults: {
+    passed: boolean;
+    totalTests?: number;
+    failedTests?: number;
+    summary: string;
+  };
+  verificationResults: CoordVerificationResults;
+  retryCount: number;
+  failureClassification?: FailureClassification | null;
+  blockerDetails?: string | null;
 }
 
 // ─── Resource Lock Model ──────────────────────────────────────────────────────

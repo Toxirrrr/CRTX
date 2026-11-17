@@ -1,3 +1,4 @@
+import { SecurityBoundary } from '../orchestration/SecurityBoundary';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -7,17 +8,36 @@ import {
   CoordAuditEvent, CoordEventType, CoordTaskStatus, CoordScope,
   CoordIntent, CoordValidationEvidence, CoordHandoff,
   WorkspaceDiff, StatusOutput, ConflictType, CoordinatorState, ClaimTaskConflict, HeartbeatRequest,
-  CoordPeerMessage, CoordFileLock, AgentRoleConfig
+  CoordPeerMessage, CoordFileLock, AgentRoleConfig,
+  CoordTaskCheckpoint, CoordEvidenceBundle, CoordVerificationResults, FailureClassification
 } from './types';
 import { AutomaticCoordination, AutomaticRequest, AutomaticSnapshot, AutomaticRole, AutomaticDirectMessage, Artifact, Cycle, Gate, CrtxEventEnvelope } from './types';
 
 const CRTX_ROOT = path.resolve(__dirname, '..', '..');
 const COORD_DIR = process.env.CRTX_COORDINATOR_TEST_ROOT || path.join(CRTX_ROOT, 'coordinator');
+const EVIDENCE_DIR = process.env.CRTX_EVIDENCE_TEST_ROOT || path.join(CRTX_ROOT, 'evidence');
 const STATE_FILE = path.join(COORD_DIR, 'state.json');
 const EVENTS_FILE = path.join(COORD_DIR, 'events.jsonl');
 const LOCK_FILE = path.join(COORD_DIR, 'coordinator.lock');
 
 const STALE_THRESHOLD_MS = 15 * 60 * 1000;
+
+export const VALID_TRANSITIONS: Record<CoordTaskStatus, CoordTaskStatus[]> = {
+  'TODO': ['READY', 'CLAIMED', 'BLOCKED'],
+  'READY': ['CLAIMED', 'BLOCKED'],
+  'CLAIMED': ['IN_PROGRESS', 'IMPLEMENTING', 'AUDITING', 'PLANNED', 'VALIDATING', 'FAILED', 'BLOCKED', 'READY', 'TODO'],
+  'IN_PROGRESS': ['VALIDATING', 'FAILED', 'BLOCKED'],
+  'IMPLEMENTING': ['VALIDATING', 'FAILED', 'BLOCKED'],
+  'AUDITING': ['VALIDATING', 'FAILED', 'BLOCKED'],
+  'PLANNED': ['IN_PROGRESS', 'IMPLEMENTING', 'BLOCKED'],
+  'VALIDATING': ['VERIFYING', 'CLOSED', 'FAILED', 'BLOCKED'],
+  'VERIFYING': ['CLOSED', 'VALIDATING', 'FAILED', 'BLOCKED'],
+  'FAILED': ['CLAIMED', 'READY', 'TODO', 'BLOCKED'],
+  'BLOCKED': ['READY', 'TODO'],
+  'CLOSED': [],
+  'DONE': []
+};
+
 
 const AUTOMATIC_LEASE_MS = 60_000;
 const AUTOMATIC_ROLES: AutomaticRole[] = ['WRITER', 'REVIEWER', 'QA', 'RESERVE'];
@@ -423,11 +443,33 @@ async function releaseLock(token: string): Promise<void> {
   }
 }
 
+
+export function migrateLegacyDoneToClosed(state: CoordinatorState): { count: number; migrated: string[] } {
+  const migrated: string[] = [];
+  if (!state.tasks) return { count: 0, migrated };
+  for (const [id, task] of Object.entries(state.tasks)) {
+    if (task.phase === 'DONE') {
+      task.phase = 'CLOSED';
+      task.updatedAt = nowIso();
+      task.checkpoints = task.checkpoints || [];
+      task.checkpoints.push({
+        phase: 'CLOSED',
+        timestamp: nowIso(),
+        notes: 'Idempotent state migration: DONE -> CLOSED'
+      });
+      migrated.push(id);
+    }
+  }
+  return { count: migrated.length, migrated };
+}
+
 async function readState(): Promise<CoordinatorState> {
   if (!fs.existsSync(STATE_FILE)) {
     return { version: 0, updatedAt: nowIso(), chats: {}, tasks: {}, locks: {}, conflicts: {} };
   }
-  return JSON.parse(await fsp.readFile(STATE_FILE, 'utf8'));
+  const state = JSON.parse(await fsp.readFile(STATE_FILE, 'utf8'));
+  migrateLegacyDoneToClosed(state);
+  return state;
 }
 
 async function writeState(state: CoordinatorState): Promise<void> {
@@ -588,6 +630,7 @@ export async function createTask(taskId: string, title: string, description: str
       taskId, title, description, ownerChatId: null, phase: 'TODO',
       intent: 'PLAN', scope: { directories: [], files: [], expectedChanges: '' },
       dependencies, blockers: [], evidence: null, pendingHandoff: null,
+      attempts: 0, checkpoints: [{ phase: 'TODO', timestamp: nowIso(), notes: 'Task created' }],
       createdAt: nowIso(), updatedAt: nowIso()
     };
     state.tasks[taskId] = task;
@@ -608,6 +651,9 @@ export async function claimTask(taskId: string, chatId: string, agent: string, i
     const task = state.tasks[taskId];
     if (state.automatic?.work[taskId]) return { result: { success: false, message: 'Automatic tasks require authenticated lifecycle' }, events: [] };
     if (!task) return { result: { success: false, conflictType: 'TASK_NOT_FOUND', message: `Task ${taskId} not found` }, events: [] };
+    if (task.phase === 'CLOSED' || task.phase === 'DONE') {
+      return { result: { success: false, conflictType: 'TASK_CLOSED', message: `Task ${taskId} is already CLOSED and cannot be claimed` }, events: [] };
+    }
     if (task.ownerChatId && task.ownerChatId !== chatId) return { result: { success: false, conflictType: 'DUPLICATE_TASK', message: 'Task already claimed' }, events: [] };
 
     const requested = [...scope.files, ...scope.directories];
@@ -622,6 +668,8 @@ export async function claimTask(taskId: string, chatId: string, agent: string, i
     task.phase = 'CLAIMED';
     task.intent = intent;
     task.scope = scope;
+    task.checkpoints = task.checkpoints || [];
+    task.checkpoints.push({ phase: 'CLAIMED', timestamp: nowIso(), notes: 'Claimed by ' + agent });
     task.updatedAt = nowIso();
 
     for (const res of requested) {
@@ -656,8 +704,18 @@ export async function releaseTask(taskId: string, chatId: string, finalPhase?: C
     if (state.automatic?.work[taskId]) throw new Error('Automatic tasks require authenticated lifecycle');
     const task = state.tasks[taskId];
     if (task && task.ownerChatId === chatId) {
+      if (finalPhase === 'CLOSED') {
+        if (!task.evidence) {
+          throw new Error(`CLI_GOVERNANCE_VIOLATION: Cannot release task ${taskId} as CLOSED without recording validation evidence.`);
+        }
+        if (task.evidence.scopeVerified !== true || task.evidence.architectureVerified !== true) {
+          throw new Error(`CLI_GOVERNANCE_VIOLATION: Cannot release task ${taskId} as CLOSED: evidence indicates scope or architecture verification failed.`);
+        }
+      }
       task.ownerChatId = null;
       task.phase = finalPhase || (task.phase === 'CLOSED' ? 'CLOSED' : 'TODO');
+      task.checkpoints = task.checkpoints || [];
+      task.checkpoints.push({ phase: task.phase, timestamp: nowIso(), notes: 'Task released with final phase ' + task.phase });
       task.updatedAt = nowIso();
     }
     const chat = state.chats[chatId];
@@ -679,13 +737,20 @@ export async function releaseTask(taskId: string, chatId: string, finalPhase?: C
   });
 }
 
-export async function updateTaskPhase(taskId: string, chatId: string, phase: CoordTaskStatus): Promise<CoordTask> {
+export async function updateTaskPhase(taskId: string, chatId: string, phase: CoordTaskStatus, notes?: string): Promise<CoordTask> {
   return withCoordinatorLock(async (state) => {
     if (state.automatic?.work[taskId]) throw new Error('Automatic tasks require authenticated lifecycle');
     const task = state.tasks[taskId];
     if (!task) throw new Error('Task not found');
     if (task.ownerChatId !== chatId) throw new Error('Not owner');
+    if (task.phase === 'CLOSED') throw new Error('Cannot transition out of terminal CLOSED state');
+    const allowed = VALID_TRANSITIONS[task.phase] || [];
+    if (!allowed.includes(phase)) {
+      throw new Error(`Invalid lifecycle transition from ${task.phase} to ${phase}`);
+    }
     task.phase = phase;
+    task.checkpoints = task.checkpoints || [];
+    task.checkpoints.push({ phase, timestamp: nowIso(), notes });
     task.updatedAt = nowIso();
     const chat = state.chats[chatId];
     if (chat) { chat.phase = phase; chat.lastActivity = nowIso(); }
@@ -700,7 +765,11 @@ export async function recordValidation(taskId: string, chatId: string, evidence:
     if (!task) throw new Error('Task not found');
     if (task.ownerChatId !== chatId) throw new Error('Not owner');
     task.evidence = evidence;
-    task.phase = 'VALIDATING';
+    if (task.phase !== 'VERIFYING') {
+      task.phase = 'VALIDATING';
+      task.checkpoints = task.checkpoints || [];
+      task.checkpoints.push({ phase: 'VALIDATING', timestamp: nowIso(), notes: 'Validation evidence recorded' });
+    }
     task.updatedAt = nowIso();
     return { result: task, events: [] };
   });
@@ -1110,4 +1179,174 @@ export async function releaseAllCoordFileLocksForAgent(agent: string): Promise<{
     }
     return { result: { count }, events: [] };
   });
+}
+
+export async function getNextReadyTask(): Promise<CoordTask | null> {
+  return readOnly(state => {
+    const tasks = Object.values(state.tasks);
+    const candidates = tasks.filter(t => (t.phase === 'TODO' || t.phase === 'READY' || t.phase === 'FAILED') && !t.ownerChatId);
+    for (const task of candidates) {
+      const depsMet = task.dependencies.every(depId => {
+        const dep = state.tasks[depId];
+        return dep && (dep.phase === 'CLOSED' || dep.phase === 'DONE');
+      });
+      if (depsMet) return task;
+    }
+    return null;
+  });
+}
+
+export async function getActiveRun(): Promise<{ active: boolean; task?: CoordTask; owner?: CoordChatEntry | null; isStale?: boolean } | null> {
+  return readOnly(state => {
+    for (const task of Object.values(state.tasks)) {
+      if (['CLAIMED', 'IN_PROGRESS', 'IMPLEMENTING', 'VALIDATING', 'VERIFYING'].includes(task.phase)) {
+        const owner = task.ownerChatId ? state.chats[task.ownerChatId] || null : null;
+        const stale = owner ? isChatStale(owner) : true;
+        return { active: true, task, owner, isStale: stale };
+      }
+    }
+    return null;
+  });
+}
+
+export async function recordTaskCheckpoint(taskId: string, chatId: string, phase: CoordTaskStatus, notes?: string): Promise<CoordTask> {
+  return withCoordinatorLock(async (state) => {
+    const task = state.tasks[taskId];
+    if (!task) throw new Error('Task ' + taskId + ' not found');
+    if (task.ownerChatId && task.ownerChatId !== chatId) throw new Error('Not task owner');
+    task.phase = phase;
+    task.checkpoints = task.checkpoints || [];
+    task.checkpoints.push({ phase, timestamp: nowIso(), notes });
+    task.updatedAt = nowIso();
+    const chat = state.chats[chatId];
+    if (chat) { chat.phase = phase; chat.lastActivity = nowIso(); }
+    return { result: task, events: [] };
+  });
+}
+
+export async function recordTaskFailure(
+  taskId: string,
+  chatId: string,
+  failureType: FailureClassification | string,
+  message: string,
+  maxAttempts = 3
+): Promise<{ task: CoordTask; attempts: number; blocked: boolean }> {
+  return withCoordinatorLock(async (state) => {
+    const task = state.tasks[taskId];
+    if (!task) throw new Error('Task ' + taskId + ' not found');
+    if (task.ownerChatId && task.ownerChatId !== chatId) throw new Error('Not task owner');
+    task.attempts = (task.attempts || 0) + 1;
+    task.lastError = { type: failureType, message, timestamp: nowIso() };
+    task.checkpoints = task.checkpoints || [];
+    const isExceeded = task.attempts >= maxAttempts;
+    const nextPhase: CoordTaskStatus = isExceeded ? 'BLOCKED' : 'FAILED';
+    task.phase = nextPhase;
+    task.checkpoints.push({
+      phase: nextPhase,
+      timestamp: nowIso(),
+      notes: 'Attempt ' + task.attempts + '/' + maxAttempts + ' failed: [' + failureType + '] ' + message
+    });
+    task.updatedAt = nowIso();
+    task.ownerChatId = null;
+    if (isExceeded) {
+      if (!task.blockers.includes('FAILED_MAX_RETRIES: ' + failureType)) {
+        task.blockers.push('FAILED_MAX_RETRIES: ' + failureType);
+      }
+    }
+    for (const [res, lock] of Object.entries(state.locks)) {
+      if (lock.taskId === taskId) delete state.locks[res];
+    }
+    if (state.fileLocks) {
+      for (const [f, fl] of Object.entries(state.fileLocks)) {
+        if (fl.agent === chatId) delete state.fileLocks[f];
+      }
+    }
+    return {
+      result: { task, attempts: task.attempts, blocked: isExceeded },
+      events: [{
+        eventId: crypto.randomUUID(),
+        type: isExceeded ? 'TASK_BLOCKED' : 'VALIDATION_FAILED',
+        timestamp: nowIso(),
+        taskId,
+        chatId,
+        payload: { attempts: task.attempts, failureType, message, isExceeded }
+      }]
+    };
+  });
+}
+
+export async function saveEvidenceBundle(bundle: CoordEvidenceBundle): Promise<string> {
+  if (!fs.existsSync(EVIDENCE_DIR)) {
+    await fsp.mkdir(EVIDENCE_DIR, { recursive: true });
+  }
+  const cleanRunId = bundle.runId.startsWith('RUN-') ? bundle.runId.slice(4) : bundle.runId;
+  const evidenceFile = path.join(EVIDENCE_DIR, 'RUN-' + cleanRunId + '.json');
+  const tmp = evidenceFile + '.tmp.' + crypto.randomBytes(4).toString('hex');
+  await fsp.writeFile(tmp, JSON.stringify(bundle, null, 2) + '\n', 'utf8');
+  try {
+    await fsp.rename(tmp, evidenceFile);
+  } catch (err: any) {
+    if (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EEXIST') {
+      await fsp.copyFile(tmp, evidenceFile);
+      await fsp.unlink(tmp).catch(() => {});
+    } else {
+      throw err;
+    }
+  }
+  return evidenceFile;
+}
+
+export async function getEvidenceBundle(runId: string): Promise<CoordEvidenceBundle | null> {
+  const cleanId = runId.startsWith('RUN-') ? runId.slice(4) : runId;
+  const evidenceFile = path.join(EVIDENCE_DIR, 'RUN-' + cleanId + '.json');
+  if (!fs.existsSync(evidenceFile)) return null;
+  const raw = await fsp.readFile(evidenceFile, 'utf8');
+  return JSON.parse(raw);
+}
+
+
+export function validateEvidenceBundle(bundle: unknown): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (!bundle || typeof bundle !== 'object') {
+    return { valid: false, errors: ['Evidence bundle must be a non-null object'] };
+  }
+  const b = bundle as Partial<CoordEvidenceBundle>;
+  if (!b.runId || typeof b.runId !== 'string' || !b.runId.startsWith('RUN-')) {
+    errors.push('Missing or invalid runId format (must start with RUN-)');
+  }
+  if (!b.taskId || typeof b.taskId !== 'string') {
+    errors.push('Missing or invalid taskId');
+  }
+  if (!b.status || typeof b.status !== 'string') {
+    errors.push('Missing status');
+  }
+  if (!Array.isArray(b.commandsExecuted)) {
+    errors.push('commandsExecuted must be an array');
+  } else {
+    for (const cmd of b.commandsExecuted) {
+      if (!cmd.command || typeof cmd.command !== 'string') errors.push('commandsExecuted item missing command string');
+      if (typeof cmd.exitCode !== 'number') errors.push('commandsExecuted item missing numeric exitCode');
+    }
+  }
+  if (!b.verificationResults || typeof b.verificationResults !== 'object') {
+    errors.push('verificationResults must be an object');
+  } else {
+    const vr = b.verificationResults;
+    if (vr.lintPassed === true) {
+      const hasLintProof = b.commandsExecuted?.some(c => c.command.includes('lint') && c.exitCode === 0);
+      if (!hasLintProof) {
+        errors.push('Evidence integrity violation: lintPassed is true but no successful lint command found in commandsExecuted');
+      }
+    }
+    if (vr.typecheckPassed === true) {
+      const hasTypeProof = b.commandsExecuted?.some(c => (c.command.includes('typecheck') || c.command.includes('tsc')) && c.exitCode === 0);
+      if (!hasTypeProof) {
+        errors.push('Evidence integrity violation: typecheckPassed is true but no successful typecheck command found in commandsExecuted');
+      }
+    }
+    if (vr.verified === true && (!vr.scopeClean || !vr.acceptanceCriteriaMet)) {
+      errors.push('Evidence integrity violation: verified is true but scopeClean or acceptanceCriteriaMet is false');
+    }
+  }
+  return { valid: errors.length === 0, errors };
 }

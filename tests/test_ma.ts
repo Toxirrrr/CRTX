@@ -7,10 +7,10 @@ let totalCount = 0;
 function assertResult(name: string, passed: boolean, expectedPassed: boolean) {
   totalCount++;
   if (passed === expectedPassed) {
-    console.log(`вњ… [PASS] ${name}`);
+    console.log(`✅ [PASS] ${name}`);
     passedCount++;
   } else {
-    console.error(`вќЊ [FAIL] ${name} - Expected ${expectedPassed} but got ${passed}.`);
+    console.error(`❌ [FAIL] ${name} - Expected ${expectedPassed} but got ${passed}.`);
   }
 }
 

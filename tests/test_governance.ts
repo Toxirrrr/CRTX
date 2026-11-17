@@ -14,10 +14,10 @@ async function runTests() {
   function assertResult(name: string, result: { passed: boolean, reason: string }, expectedPassed: boolean) {
     totalCount++;
     if (result.passed === expectedPassed) {
-      console.log(`вњ… [PASS] ${name}`);
+      console.log(`✅ [PASS] ${name}`);
       passedCount++;
     } else {
-      console.error(`вќЊ [FAIL] ${name} - Expected ${expectedPassed} but got ${result.passed}. Reason: ${result.reason}`);
+      console.error(`❌ [FAIL] ${name} - Expected ${expectedPassed} but got ${result.passed}. Reason: ${result.reason}`);
     }
   }
 

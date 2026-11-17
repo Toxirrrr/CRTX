@@ -171,12 +171,12 @@ async function handleSubmit(filePath: string) {
 
     if (!res.ok) {
       const error = await res.json() as any;
-      console.error('вќЊ Task Submission Failed:', error.error);
+      console.error('❌ Task Submission Failed:', error.error);
       process.exit(1);
     }
 
     const result = await res.json() as any;
-    console.log(`вњ… Task submitted successfully. Task ID: ${result.taskId}`);
+    console.log(`✅ Task submitted successfully. Task ID: ${result.taskId}`);
   } catch (err: any) {
     console.error('Failed to communicate with Orchestrator:', err.message);
   }
@@ -209,11 +209,11 @@ async function handleStatus(taskId?: string) {
 }
 
 async function handleDoctor() {
-  console.log('рџ©є Running CRTX Doctor...');
+  console.log('🩺 Running CRTX Doctor...');
   try {
     const res = await fetch(`${API_BASE}/locks/clean`, { method: 'POST' });
     const data = await res.json() as any;
-    console.log(`вњ… Lock Janitor ran. Orphaned locks evicted.`);
+    console.log(`✅ Lock Janitor ran. Orphaned locks evicted.`);
     console.log(`Remaining locks: ${data.count}`);
   } catch (e: any) {
     console.error('Failed to clean locks:', e.message);
@@ -221,7 +221,7 @@ async function handleDoctor() {
 }
 
 async function handleCleanup() {
-  console.log('рџ§№ Running CRTX Cleanup...');
+  console.log('🧹 Running CRTX Cleanup...');
   console.log('Note: Task archival is not yet implemented in the API. Board state is stable.');
 }
 

@@ -440,4 +440,41 @@ export class Watchdog extends EventEmitter {
     const header = fs.existsSync(file) ? '' : `# watchdog — ${day}\n\n`;
     await fsp.appendFile(file, `${header}- ${new Date().toISOString()} — ${line}\n`, 'utf8');
   }
+
+
+  /**
+   * Supervise and execute next task in the autonomous CRTX queue.
+   */
+  async superviseAutonomousQueue(): Promise<{ executed: boolean; status: string; taskId?: string; recovered?: boolean }> {
+    const { getActiveRun, getNextReadyTask, recoverStale, markStaleOwners } = await import('../coordinator/registry');
+    await markStaleOwners();
+    const { AutonomousEngine } = await import('./AutonomousEngine');
+    let recovered = false;
+
+    // 1. Check for active RUN
+    const active = await getActiveRun();
+    if (active && active.active && active.task) {
+      if (active.isStale && active.owner) {
+        await recoverStale(active.owner.chatId, 'ABORT');
+        recovered = true;
+        await this.log(`[Watchdog] Stale autonomous run on task ${active.task.taskId} aborted and locks cleaned`);
+      } else {
+        return { executed: false, status: 'CONCURRENT_RUN_ACTIVE', taskId: active.task.taskId, recovered };
+      }
+    }
+
+    // 2. Discover next ready task
+    const nextTask = await getNextReadyTask();
+    if (!nextTask) {
+      return { executed: false, status: 'NO_TASKS_READY', recovered };
+    }
+
+    // 3. Execute exactly one task bounded
+    const engine = new AutonomousEngine();
+    const result = await engine.runNext({ taskId: nextTask.taskId });
+    await this.log(`[Watchdog] Autonomous run on task ${nextTask.taskId}: ${result.status} - ${result.message}`);
+
+    return { executed: result.ok, status: result.status, taskId: nextTask.taskId, recovered };
+  }
+
 }

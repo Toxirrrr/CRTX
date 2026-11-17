@@ -41,13 +41,13 @@ async function runTest(name: string, files: string[], expectPass: boolean) {
   
   if (passed === expectPass) {
     if (!expectPass && snapshotCalls > 0) {
-      console.error(`вќЊ FAIL [${name}]: Expected BLOCK, but createSnapshot was called!`);
+      console.error(`❌ FAIL [${name}]: Expected BLOCK, but createSnapshot was called!`);
       return false;
     }
-    console.log(`вњ“ PASS [${name}]`);
+    console.log(`✓ PASS [${name}]`);
     return true;
   } else {
-    console.error(`вќЊ FAIL [${name}]: Expected ${expectPass ? 'ALLOW' : 'BLOCK'}, got ${passed ? 'ALLOW' : 'BLOCK'} | Reason: ${result.error?.message}`);
+    console.error(`❌ FAIL [${name}]: Expected ${expectPass ? 'ALLOW' : 'BLOCK'}, got ${passed ? 'ALLOW' : 'BLOCK'} | Reason: ${result.error?.message}`);
     return false;
   }
 }
@@ -93,7 +93,7 @@ async function main() {
     if (hasSymlink) {
       tests.push({ name: '17. symlink outside root', files: ['test-outside-symlink/system.ini'], expectPass: false });
     } else {
-      console.log('вљ  SKIP [17. symlink outside root] (Could not create symlink)');
+      console.log('⚠️  SKIP [17. symlink outside root] (Could not create symlink)');
     }
 
     for (const t of tests) {
@@ -107,10 +107,10 @@ async function main() {
     const engine = new ExecutionEngine(allocator, new MockValidator(), new MockRecovery());
     const res = await engine.executeTask(`test-boundary`, 'agent', { type: 'BUGFIX', files: ['/etc/passwd'] });
     if (allocator.snapshotCalls === 0 && res.success === false) {
-      console.log('вњ“ PASS [18. blocked path -> snapshot calls = 0]');
-      console.log('вњ“ PASS [19. blocked path -> AI invocation = 0]');
+      console.log('✓ PASS [18. blocked path -> snapshot calls = 0]');
+      console.log('✓ PASS [19. blocked path -> AI invocation = 0]');
     } else {
-      console.error('вќЊ FAIL Execution boundaries breached!');
+      console.error('❌ FAIL Execution boundaries breached!');
       failed++;
     }
 
@@ -119,10 +119,10 @@ async function main() {
   }
 
   if (failed > 0) {
-    console.error(`\\nвќЊ ${failed} tests failed.`);
+    console.error(`\\n❌ ${failed} tests failed.`);
     process.exit(1);
   } else {
-    console.log(`\\nвњЁ All containment tests passed.`);
+    console.log(`\\n✨ All containment tests passed.`);
   }
 }
 

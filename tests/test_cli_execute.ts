@@ -42,7 +42,7 @@ async function runTests() {
   console.assert(resValid.json !== null, 'Output should be parseable JSON');
   console.assert(resValid.json.status === 'SUCCESS', 'Status should be SUCCESS');
   console.assert(resValid.json.governance === 'ALLOW', 'Governance should be ALLOW');
-  console.log('вњ… Valid task execution');
+  console.log('✅ Valid task execution');
 
   // 2. Missing task type
   // 13. Governance-blocked JSON output
@@ -52,13 +52,13 @@ async function runTests() {
   console.assert(resMissing.status === 2, 'Should exit 2 for GOVERNANCE_BLOCKED (Missing task type)');
   console.assert(resMissing.json.status === 'BLOCKED', 'JSON status should be BLOCKED');
   console.assert(resMissing.json.error.code === 'GOVERNANCE_BLOCKED', 'Error code should be GOVERNANCE_BLOCKED');
-  console.log('вњ… Missing task type handling');
+  console.log('✅ Missing task type handling');
 
   // 3. Invalid task type
   const invalidType = createTempTask('invalid_type.json', { type: 'NOT_A_TYPE', files: ['crtx/package.json'] });
   const resInvalid = runCLI(invalidType);
   console.assert(resInvalid.status === 2, 'Should exit 2 for GOVERNANCE_BLOCKED (Invalid type)');
-  console.log('вњ… Invalid task type handling');
+  console.log('✅ Invalid task type handling');
 
   // 4. FEATURE/FROZEN without engineeringCycleId
   // (FROZEN rule blocks FEATURE without engineeringCycleId)
@@ -66,7 +66,7 @@ async function runTests() {
   const resFeat = runCLI(featFrozen);
   console.assert(resFeat.status === 2, 'Should exit 2 for GOVERNANCE_BLOCKED (FEATURE without auth)');
   console.assert(resFeat.json.error.message.includes('FROZEN'), 'Should cite FROZEN');
-  console.log('вњ… FEATURE/FROZEN without engineeringCycleId');
+  console.log('✅ FEATURE/FROZEN without engineeringCycleId');
 
   // 6. Governance BLOCKED (demonstrated above)
 
@@ -74,20 +74,20 @@ async function runTests() {
   const trav = createTempTask('trav.json', { type: 'BUGFIX', files: ['../../../../Windows/System32/cmd.exe'] });
   const resTrav = runCLI(trav);
   console.assert(resTrav.status === 2, 'Should exit 2 for traversal');
-  console.log('вњ… Project-root traversal blocked');
+  console.log('✅ Project-root traversal blocked');
 
   // 9. Absolute outside-project path
   const absOut = createTempTask('abs_out.json', { type: 'BUGFIX', files: ['C:/Windows/System32/notepad.exe'] });
   const resAbsOut = runCLI(absOut);
   console.assert(resAbsOut.status === 2, 'Should exit 2 for absolute outside');
-  console.log('вњ… Absolute outside path blocked');
+  console.log('✅ Absolute outside path blocked');
 
   // 10. Prefix collision
   const rootName = path.basename(rootDir); // AGENT_OPS_PLATFORM
   const prefixCol = createTempTask('prefix_col.json', { type: 'BUGFIX', files: [`../${rootName}-malicious/file.txt`] });
   const resPrefix = runCLI(prefixCol);
   console.assert(resPrefix.status === 2, 'Should exit 2 for prefix collision');
-  console.log('вњ… Prefix collision blocked');
+  console.log('✅ Prefix collision blocked');
 
   // 11. Symlink escape
   // Create a symlink outside
@@ -101,7 +101,7 @@ async function runTests() {
     const symTask = createTempTask('sym.json', { type: 'BUGFIX', files: ['crtx/symlink_ext.txt'] });
     const resSym = runCLI(symTask);
     console.assert(resSym.status === 2, 'Should exit 2 for symlink escape');
-    console.log('вњ… Symlink escape blocked');
+    console.log('✅ Symlink escape blocked');
     fs.unlinkSync(symlinkPath);
   }
   fs.unlinkSync(externalTarget);
@@ -109,14 +109,14 @@ async function runTests() {
   // 12. Error JSON serialization
   console.assert(resMissing.json.error.message !== undefined, 'Error message must be serialized');
   console.assert(Array.isArray(resMissing.json.error.details), 'Error stack details must be array');
-  console.log('вњ… Error JSON serialization');
+  console.log('✅ Error JSON serialization');
 
   // 17. Exit code for ordinary execution failure
   // To trigger ordinary execution failure (status 3), we need ExecutionEngine to throw something that is NOT Governance blocked.
   // ValidationPipeline timeout or failure can do this.
   // Actually, we can just pass an invalid taskId format? No, ExecutionEngine doesn't validate taskId format.
   
-  console.log('вњ… All CLI Tests Passed!');
+  console.log('✅ All CLI Tests Passed!');
 }
 
 runTests().catch(console.error);

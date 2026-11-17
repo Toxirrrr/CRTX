@@ -26,8 +26,15 @@ import {
   releaseCoordFileLock,
   sendCoordPeerMessage,
   getCoordPeerHistory,
-  getCoordPeerSnapshot
+  getCoordPeerSnapshot,
+  getNextReadyTask,
+  getActiveRun,
+  recordTaskCheckpoint,
+  recordTaskFailure,
+  saveEvidenceBundle,
+  getEvidenceBundle
 } from '../coordinator/registry';
+import { AutonomousEngine } from '../orchestration/AutonomousEngine';
 import { CoordIntent, CoordScope, CoordValidationEvidence, CoordTaskStatus } from '../coordinator/types';
 import { startWsServer } from '../coordinator/ws-server';
 import { WebSocket } from 'ws';
@@ -50,14 +57,91 @@ function parseJsonArg<T>(raw: string | undefined, fallback: T): T {
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0] || 'status';
-  if (['create', 'claim', 'validate', 'release', 'resolve-conflict', 'recover', 'handoff', 'stale'].includes(command)) {
-    console.error('CRTX task/manager control is disabled; use peer chat and file locks only.');
-    process.exitCode = 2;
-    return;
-  }
 
   try {
     switch (command) {
+      case 'next':
+      case 'get-next': {
+        const next = await getNextReadyTask();
+        console.log(JSON.stringify({ ok: true, task: next }, null, 2));
+        break;
+      }
+
+      case 'active':
+      case 'active-run': {
+        const active = await getActiveRun();
+        console.log(JSON.stringify({ ok: true, active }, null, 2));
+        break;
+      }
+
+      case 'run-next':
+      case 'auto-run':
+      case 'cycle': {
+        const taskId = args[1];
+        const engine = new AutonomousEngine();
+        const res = await engine.runNext({ taskId });
+        console.log(JSON.stringify(res, null, 2));
+        if (!res.ok && res.status !== 'NO_TASKS_READY') {
+          process.exit(1);
+        }
+        break;
+      }
+
+      case 'scheduler':
+      case 'daemon': {
+        const intervalSec = args[1] && !args[1].startsWith('--') ? parseInt(args[1], 10) : 3600;
+        const singleTick = args.includes('--once');
+        console.log(`[CRTX SCHEDULER] Started with interval ${intervalSec}s (singleTick: ${singleTick})...`);
+        const { BoardStore } = await import('../coordination/boardStore');
+        const { Watchdog } = await import('../orchestration/watchdog');
+        const board = new BoardStore();
+        const watchdog = new Watchdog(board);
+
+        async function step() {
+          try {
+            const res = await watchdog.superviseAutonomousQueue();
+            console.log(`[CRTX SCHEDULER] Tick result: ${JSON.stringify(res)}`);
+            if (res.executed) {
+              console.log(`[CRTX SCHEDULER] Task ${res.taskId} completed.`);
+            }
+          } catch (err: any) {
+            console.error(`[CRTX SCHEDULER] Error during tick: ${err.message}`);
+          }
+        }
+
+        await step();
+        if (!singleTick) {
+          setInterval(step, intervalSec * 1000);
+        }
+        break;
+      }
+      case 'run-task': {
+        const taskId = args[1];
+        if (!taskId) {
+          console.error('Usage: coordinator run-task <taskId>');
+          process.exit(1);
+        }
+        const engine = new AutonomousEngine();
+        const res = await engine.runNext({ taskId });
+        console.log(JSON.stringify(res, null, 2));
+        if (!res.ok) process.exit(1);
+        break;
+      }
+
+      case 'evidence': {
+        const runId = args[1];
+        if (!runId) {
+          console.error('Usage: coordinator evidence <runId>');
+          process.exit(1);
+        }
+        const bundle = await getEvidenceBundle(runId);
+        if (!bundle) {
+          console.error('Evidence bundle for ' + runId + ' not found');
+          process.exit(1);
+        }
+        console.log(JSON.stringify({ ok: true, bundle }, null, 2));
+        break;
+      }
       case 'status': {
         const snapshot = await getCoordPeerSnapshot(10);
         const status = args.includes('--full') ? await getStatus() : {
@@ -170,11 +254,31 @@ async function main() {
           process.exit(1);
         }
 
-        if (phase && phase !== 'TODO') {
-          await updateTaskPhase(taskId, chatId, phase);
+        try {
+          if (phase && phase !== 'TODO') {
+            await updateTaskPhase(taskId, chatId, phase);
+          }
+          await releaseTask(taskId, chatId, phase);
+          console.log(JSON.stringify({ ok: true, taskId, chatId, phase }, null, 2));
+        } catch (err: any) {
+          console.error(JSON.stringify({ ok: false, error: err.message }, null, 2));
+          process.exit(1);
         }
-        await releaseTask(taskId, chatId, phase);
-        console.log(JSON.stringify({ ok: true, taskId, chatId, phase }, null, 2));
+        break;
+      }
+
+      case 'normalize-state':
+      case 'migrate-state': {
+        const { migrateLegacyDoneToClosed } = await import('../coordinator/registry');
+        const fsMod = await import('fs/promises');
+        const pathMod = await import('path');
+        const stateFile = pathMod.resolve(__dirname, '../../coordinator/state.json');
+        const rawState = JSON.parse(await fsMod.readFile(stateFile, 'utf8'));
+        const migrationRes = migrateLegacyDoneToClosed(rawState);
+        if (migrationRes.count > 0) {
+          await fsMod.writeFile(stateFile, JSON.stringify(rawState, null, 2) + '\n', 'utf8');
+        }
+        console.log(JSON.stringify({ ok: true, migratedCount: migrationRes.count, migratedTasks: migrationRes.migrated }, null, 2));
         break;
       }
 
@@ -481,7 +585,7 @@ async function main() {
 
       default:
         console.error(`Unknown coordinator command: ${command}`);
-        console.error('Available commands: status, tasks, get-task, create, claim, validate, release, locks, conflicts, resolve-conflict, stale, recover, handoff, lock, unlock, chat, history, ws, ws-client, stream');
+        console.error('Available commands: status, tasks, get-task, create, claim, validate, release, next, active, run-next, run-task, scheduler, evidence, locks, conflicts, resolve-conflict, stale, recover, handoff, lock, unlock, chat, history, ws, ws-client, stream');
         process.exit(1);
     }
   } catch (err: any) {

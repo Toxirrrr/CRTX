@@ -67,7 +67,7 @@ export const coordinatorRouter = Router();
 // ─── Validation helpers ───────────────────────────────────────────────────────
 
 const VALID_INTENTS = new Set<string>(['READ', 'AUDIT', 'PLAN', 'IMPLEMENT', 'VALIDATE', 'HANDOFF']);
-const VALID_PHASES = new Set<string>(['TODO', 'CLAIMED', 'AUDITING', 'PLANNED', 'IMPLEMENTING', 'VALIDATING', 'BLOCKED', 'CLOSED']);
+const VALID_PHASES = new Set<string>(['TODO', 'READY', 'CLAIMED', 'AUDITING', 'PLANNED', 'IN_PROGRESS', 'IMPLEMENTING', 'VALIDATING', 'VERIFYING', 'BLOCKED', 'FAILED', 'DONE', 'CLOSED']);
 
 function requireString(val: unknown, field: string): string {
   if (typeof val !== 'string' || !val.trim()) throw new Error(`${field} must be a non-empty string`);

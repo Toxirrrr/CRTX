@@ -21,6 +21,9 @@
     "test:rag": "ts-node tests/test_rag.ts",
     "test:orchestration": "ts-node tests/test_orchestration.ts",
     "test:token": "ts-node tests/test_token.ts",
+    "test:autonomous": "ts-node tests/test_autonomous_cycle.ts",
+    "test:autonomous:all": "ts-node tests/test_autonomous_comprehensive.ts",
+    "test:safety": "ts-node tests/test_safety_hardening.ts",
     "test:stress": "ts-node tests/stress_tests.ts",
     "postinstall": "node scripts/bootstrap.js",
     "demo": "node scripts/demo.js"
